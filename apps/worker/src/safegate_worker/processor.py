@@ -6,13 +6,16 @@ Executes the full pipeline: extraction -> feature extraction -> fusion -> tempor
 from __future__ import annotations
 
 import json
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import cv2
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from ml.detectors.ai_consortium import AICouncilOrchestrator
 from ml.detectors.gemini_verifier import GeminiMultimodalVerifier
 from ml.detectors.pipeline import MultiBranchPipeline
 from ml.fusion.calibrator import ScoreCalibrator
@@ -43,6 +46,7 @@ class MediaProcessor:
         self.confirmation_engine = TemporalConfirmationEngine(thresholds=settings.thresholds)
         self.policy_engine = ContentPolicyEngine()
         self.gemini_verifier = GeminiMultimodalVerifier()
+        self.ai_council = AICouncilOrchestrator()
 
     async def process_media_file(
         self,
@@ -108,9 +112,47 @@ class MediaProcessor:
                 has_calibrated_thresholds=getattr(self.pipeline, "has_calibrated_thresholds", False),
             )
 
-            # 4b. Multimodal AI verification pass (Google Gemini 3.5 Flash) on suspicious frames
+            # 4b. Multi-Agent AI Forensic Council verification pass (Gemini, Claude, OpenRouter, NVIDIA, Z.ai)
             gemini_metadata: dict[str, Any] = {}
-            if self.gemini_verifier.is_configured and (decision.red_frames > 0 or decision.yellow_frames > 0):
+            ai_council_metadata: dict[str, Any] = {}
+            if (decision.red_frames > 0 or decision.yellow_frames > 0) and self.ai_council.configured_agents:
+                try:
+                    candidate_indices = [v.frame_index for v in verdicts if v.color in ("RED", "YELLOW")][:4]
+                    if candidate_indices:
+                        cap = cv2.VideoCapture(str(media_path))
+                        candidate_rgbs = []
+                        for c_idx in candidate_indices:
+                            cap.set(cv2.CAP_PROP_POS_FRAMES, c_idx)
+                            r, cf = cap.read()
+                            if r and cf is not None:
+                                candidate_rgbs.append(cv2.cvtColor(cf, cv2.COLOR_BGR2RGB))
+                        cap.release()
+                        if candidate_rgbs:
+                            council_res = self.ai_council.evaluate_council(candidate_rgbs)
+                            if council_res.available:
+                                ai_council_metadata = asdict(council_res)
+                                for v in verdicts:
+                                    if v.frame_index in candidate_indices:
+                                        v.cues["ai_council"] = ai_council_metadata
+                                        # Also extract Gemini verdict for backwards compatibility
+                                        gem_v = next((av for av in council_res.agent_verdicts if av.agent_id == "gemini" and av.available), None)
+                                        if gem_v:
+                                            gemini_metadata = {
+                                                "gemini_verified": True,
+                                                "is_manipulated": gem_v.is_manipulated,
+                                                "manipulation_score": gem_v.manipulation_score,
+                                                "explanation": gem_v.explanation,
+                                                "detected_artifacts": gem_v.detected_artifacts,
+                                            }
+                                            v.cues["gemini_ai"] = gemini_metadata
+                                if council_res.is_manipulated:
+                                    logger.info(
+                                        f"AI Council verified manipulation (score: {council_res.consensus_score*100:.1f}%, "
+                                        f"agreement: {council_res.agreement_rate*100:.0f}%): {council_res.consensus_summary}"
+                                    )
+                except Exception as c_err:
+                    logger.warning(f"AI Council verification pass warning: {c_err}")
+            elif self.gemini_verifier.is_configured and (decision.red_frames > 0 or decision.yellow_frames > 0):
                 try:
                     candidate_indices = [v.frame_index for v in verdicts if v.color in ("RED", "YELLOW")][:4]
                     if candidate_indices:
@@ -188,6 +230,8 @@ class MediaProcessor:
 
             if gemini_metadata:
                 decision.metadata["gemini_ai"] = gemini_metadata
+            if ai_council_metadata:
+                decision.metadata["ai_council"] = ai_council_metadata
 
             # 7. Append immutable audit ledger record
             audit_payload: dict[str, Any] = {

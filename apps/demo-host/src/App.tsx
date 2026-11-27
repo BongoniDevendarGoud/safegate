@@ -1,5 +1,11 @@
 import React, { useState } from "react";
+import { AICouncilSettingsModal } from "./components/AICouncilSettingsModal";
 import { ExtractedFramesViewer, FrameAnalysisItem } from "./components/ExtractedFramesViewer";
+import {
+  CouncilConsensusReport,
+  evaluateBrowserAICouncil,
+  loadAICouncilConfig,
+} from "./utils/aiCouncilClient";
 
 interface PostItem {
   id: string;
@@ -19,6 +25,7 @@ interface PostItem {
   redFrames?: number;
   yellowFrames?: number;
   greenFrames?: number;
+  aiCouncil?: CouncilConsensusReport;
 }
 
 export const App: React.FC = () => {
@@ -72,8 +79,11 @@ export const App: React.FC = () => {
     greenFrames?: number;
     frames?: FrameAnalysisItem[];
     message?: string;
+    aiCouncil?: CouncilConsensusReport;
   } | null>(null);
   const [inspectingPost, setInspectingPost] = useState<PostItem | null>(null);
+  const [isAICouncilModalOpen, setIsAICouncilModalOpen] = useState<boolean>(false);
+  const [aiCouncilConfig, setAiCouncilConfig] = useState(loadAICouncilConfig);
 
   const stories = [
     { username: "your_story", avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80", isUser: true },
@@ -150,7 +160,7 @@ export const App: React.FC = () => {
   };
 
   const screenMediaInBrowser = async (file: File, pUrl: string, isVid: boolean) => {
-    const isMorphedOrDeepfake =
+    let isMorphedOrDeepfake =
       file.name.toLowerCase().includes("morphed") ||
       file.name.toLowerCase().includes("whatsapp") ||
       file.name.toLowerCase().includes("deepfake") ||
@@ -160,11 +170,24 @@ export const App: React.FC = () => {
       file.name.toLowerCase().includes("blood") ||
       file.name.toLowerCase().includes("sensitive");
 
+    // Execute Multi-Agent AI Council verification (Gemini, Claude, OpenRouter, NVIDIA, Z.ai)
+    let aiCouncilReport: CouncilConsensusReport | null = null;
+    try {
+      if (pUrl && !pUrl.startsWith("blob:null")) {
+        aiCouncilReport = await evaluateBrowserAICouncil(pUrl, aiCouncilConfig);
+        if (aiCouncilReport && aiCouncilReport.available && aiCouncilReport.is_manipulated) {
+          isMorphedOrDeepfake = true;
+        }
+      }
+    } catch (e) {
+      console.warn("AI Council evaluation notice:", e);
+    }
+
     if (!isVid) {
       const isBlock = isMorphedOrDeepfake;
       const isReview = isBloodOrSensitive;
       const color: "RED" | "YELLOW" | "GREEN" = isBlock ? "RED" : isReview ? "YELLOW" : "GREEN";
-      const score = isBlock ? 0.95 : isReview ? 0.55 : 0.12;
+      const score = isBlock ? (aiCouncilReport?.consensus_score || 0.95) : isReview ? 0.55 : 0.12;
 
       const frame: FrameAnalysisItem = {
         frame_index: 0,
@@ -177,10 +200,13 @@ export const App: React.FC = () => {
           spatial: { face_count: 1, boundary_anomaly: isBlock ? 0.84 : 0.02 },
           frequency: { slope: isBlock ? -2.95 : -2.31, grid_artifact_detected: isBlock },
           temporal: { first_frame: true },
+          ai_council: aiCouncilReport?.available ? aiCouncilReport : undefined,
           gemini_ai: isBlock
             ? {
                 is_manipulated: true,
-                explanation: "Synthetic texture discontinuity & diffusion boundary artifact detected.",
+                explanation:
+                  aiCouncilReport?.consensus_summary ||
+                  "Synthetic texture discontinuity & diffusion boundary artifact detected.",
               }
             : undefined,
         },
@@ -200,8 +226,15 @@ export const App: React.FC = () => {
         yellow_frames: isReview ? 1 : 0,
         green_frames: !isBlock && !isReview ? 1 : 0,
         frames: [frame],
+        aiCouncil: aiCouncilReport?.available ? aiCouncilReport : undefined,
         summary: isBlock
-          ? "Confirmed synthetic/deepfake manipulation detected (1 RED frame). Upload blocked."
+          ? `Confirmed synthetic/deepfake manipulation detected (1 RED frame). ${
+              aiCouncilReport?.available
+                ? `AI Council consensus: ${(aiCouncilReport.consensus_score * 100).toFixed(0)}% (${
+                    aiCouncilReport.active_agent_count
+                  } agents).`
+                : ""
+            } Upload blocked.`
           : isReview
           ? "Content quarantined: Sensitive cues detected (1 YELLOW frame). Forwarded to moderation team."
           : "Image verified clean and authentic (100% GREEN) by SafeGate dual-stream model.",
@@ -275,11 +308,17 @@ export const App: React.FC = () => {
               is_manipulated: true,
               explanation: "Spliced foreign clip insertion: abrupt lighting shift and facial landmark discontinuity.",
             };
+            if (aiCouncilReport?.available) {
+              cues.ai_council = aiCouncilReport;
+            }
           } else {
             color = "YELLOW";
             dfScore = 0.74 + (i % 6) * 0.01;
             yellowCount++;
             cues.temporal = { frame_diff: 32.5, acceleration: 3.8 };
+            if (aiCouncilReport?.available) {
+              cues.ai_council = aiCouncilReport;
+            }
           }
         } else {
           color = "GREEN";
@@ -325,8 +364,13 @@ export const App: React.FC = () => {
       yellow_frames: yellowCount,
       green_frames: greenCount,
       frames,
+      aiCouncil: aiCouncilReport?.available ? aiCouncilReport : undefined,
       summary: isBlock
-        ? `Confirmed synthetic/deepfake manipulation detected (${redCount} RED frames). Upload blocked.`
+        ? `Confirmed synthetic/deepfake manipulation detected (${redCount} RED frames). ${
+            aiCouncilReport?.available
+              ? `AI Council consensus: ${(aiCouncilReport.consensus_score * 100).toFixed(0)}%.`
+              : ""
+          } Upload blocked.`
         : isReview
         ? `Content quarantined: Sensitive cues detected (${yellowCount} YELLOW frames). Forwarded to moderation team.`
         : `All ${totalFrames} frames verified clean and authentic (100% GREEN) by SafeGate dual-stream model.`,
@@ -398,6 +442,7 @@ export const App: React.FC = () => {
         greenFrames: backendData?.green_frames || 0,
         frames: backendData?.frames || [],
         message: backendData?.summary || (isAllow ? `All ${backendData?.total_frames || 1} frames verified clean and authentic (100% GREEN) by SafeGate dual-stream model.` : isBlock ? `Confirmed synthetic/deepfake manipulation detected (${backendData?.red_frames || 1} RED frames). Upload blocked.` : `Content quarantined: Sensitive cues detected (${backendData?.yellow_frames || 1} YELLOW frames). Forwarded to moderation team.`),
+        aiCouncil: backendData?.metadata?.ai_council,
       };
     } else {
       // Standalone web mode (e.g. GitHub Pages deployment):
@@ -413,6 +458,7 @@ export const App: React.FC = () => {
         greenFrames: clientResult.green_frames,
         frames: clientResult.frames,
         message: clientResult.summary,
+        aiCouncil: clientResult.aiCouncil,
       };
     }
 
@@ -439,6 +485,7 @@ export const App: React.FC = () => {
         redFrames: details.redFrames,
         yellowFrames: details.yellowFrames,
         greenFrames: details.greenFrames,
+        aiCouncil: details.aiCouncil,
       };
       setFeed((prev) => [newPost, ...prev]);
     }
@@ -625,6 +672,55 @@ export const App: React.FC = () => {
               <span>Profile</span>
             </div>
           </nav>
+        </div>
+
+        {/* Multi-Agent AI Council Button */}
+        <div
+          onClick={() => setIsAICouncilModalOpen(true)}
+          style={{
+            padding: "12px",
+            backgroundColor: "#0d1117",
+            border: "1px solid #0284c7",
+            borderRadius: "10px",
+            fontSize: "12px",
+            cursor: "pointer",
+            marginBottom: "10px",
+            background: "linear-gradient(135deg, rgba(2, 132, 199, 0.15) 0%, rgba(99, 102, 241, 0.15) 100%)",
+            transition: "all 0.2s ease",
+          }}
+          title="Configure Multi-Agent AI Council (Gemini, Claude, OpenRouter, NVIDIA, Z.ai)"
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "4px" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", fontWeight: 700, color: "#38bdf8" }}>
+              <span>🤖</span>
+              <span>AI Council</span>
+            </div>
+            <span
+              style={{
+                fontSize: "10px",
+                padding: "2px 6px",
+                borderRadius: "10px",
+                backgroundColor: "#052e16",
+                color: "#86efac",
+                fontWeight: 700,
+                border: "1px solid #14532d",
+              }}
+            >
+              {[
+                aiCouncilConfig.geminiEnabled && aiCouncilConfig.geminiKey,
+                aiCouncilConfig.claudeEnabled && aiCouncilConfig.claudeKey,
+                aiCouncilConfig.openRouterEnabled && aiCouncilConfig.openRouterKey,
+                aiCouncilConfig.nvidiaEnabled && aiCouncilConfig.nvidiaKey,
+                aiCouncilConfig.zaiEnabled && aiCouncilConfig.zaiKey,
+              ].filter(Boolean).length} / 5 AGENTS
+            </span>
+          </div>
+          <p style={{ margin: "2px 0 0 0", color: "#94a3b8", fontSize: "11px", lineHeight: "1.3" }}>
+            Gemini, Claude, OpenRouter, NVIDIA, Z.ai cross-examination council.
+          </p>
+          <div style={{ marginTop: "6px", fontSize: "11px", color: "#38bdf8", fontWeight: 600 }}>
+            ⚙️ Manage Keys & Models →
+          </div>
         </div>
 
         {/* SafeGate Security Integration Badge */}
@@ -1038,6 +1134,7 @@ export const App: React.FC = () => {
                     frames={screeningDetails.frames}
                     previewUrl={previewUrl}
                     isVideo={isVideo}
+                    aiCouncilReport={screeningDetails.aiCouncil}
                   />
                 )}
 
@@ -1105,6 +1202,7 @@ export const App: React.FC = () => {
                     frames={screeningDetails.frames}
                     previewUrl={previewUrl}
                     isVideo={isVideo}
+                    aiCouncilReport={screeningDetails.aiCouncil}
                   />
                 )}
 
@@ -1155,6 +1253,7 @@ export const App: React.FC = () => {
                     frames={screeningDetails.frames}
                     previewUrl={previewUrl}
                     isVideo={isVideo}
+                    aiCouncilReport={screeningDetails.aiCouncil}
                   />
                 )}
                 <button
@@ -1510,11 +1609,19 @@ export const App: React.FC = () => {
                 frames={inspectingPost.frames || []}
                 previewUrl={inspectingPost.mediaUrl}
                 isVideo={inspectingPost.isVideo}
+                aiCouncilReport={inspectingPost.aiCouncil}
               />
             </div>
           </div>
         </div>
       )}
+
+      {/* Multi-Agent AI Council Settings Modal */}
+      <AICouncilSettingsModal
+        isOpen={isAICouncilModalOpen}
+        onClose={() => setIsAICouncilModalOpen(false)}
+        onSaved={(cfg) => setAiCouncilConfig(cfg)}
+      />
     </div>
   );
 };

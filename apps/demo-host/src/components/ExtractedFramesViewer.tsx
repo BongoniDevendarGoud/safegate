@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from "react";
+import { CouncilConsensusReport } from "../utils/aiCouncilClient";
 
 export interface FrameAnalysisItem {
   frame_index: number;
@@ -20,6 +21,7 @@ export interface ExtractedFramesViewerProps {
   previewUrl?: string | null;
   isVideo?: boolean;
   onSeekToTimestamp?: (seconds: number) => void;
+  aiCouncilReport?: CouncilConsensusReport | null;
 }
 
 export const ExtractedFramesViewer: React.FC<ExtractedFramesViewerProps> = ({
@@ -30,6 +32,7 @@ export const ExtractedFramesViewer: React.FC<ExtractedFramesViewerProps> = ({
   greenFrames,
   frames = [],
   onSeekToTimestamp,
+  aiCouncilReport,
 }) => {
   // Determine initial filter: if there are flagged frames, highlight them first
   const hasFlagged = redFrames > 0 || yellowFrames > 0;
@@ -181,6 +184,84 @@ export const ExtractedFramesViewer: React.FC<ExtractedFramesViewerProps> = ({
           </span>
         </div>
       </div>
+
+      {/* AI Council Consensus Top Bar if available */}
+      {aiCouncilReport && aiCouncilReport.available && (
+        <div
+          style={{
+            backgroundColor: "#09090b",
+            border: "1px solid #0284c7",
+            borderRadius: "8px",
+            padding: "10px 14px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "8px",
+            background: "linear-gradient(90deg, rgba(2,132,199,0.12) 0%, rgba(99,102,241,0.08) 100%)",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "16px" }}>🤖</span>
+              <strong style={{ fontSize: "13px", color: "#38bdf8" }}>
+                Multi-Agent AI Council Consensus: {aiCouncilReport.active_agent_count} Active Agents
+              </strong>
+            </div>
+            <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+              <span
+                style={{
+                  fontSize: "11px",
+                  padding: "2px 8px",
+                  borderRadius: "12px",
+                  backgroundColor: aiCouncilReport.is_manipulated ? "#450a0a" : "#052e16",
+                  color: aiCouncilReport.is_manipulated ? "#fca5a5" : "#86efac",
+                  fontWeight: 800,
+                  border: `1px solid ${aiCouncilReport.is_manipulated ? "#dc2626" : "#16a34a"}`,
+                }}
+              >
+                {aiCouncilReport.is_manipulated ? "🔴 CONSENSUS MANIPULATED" : "🟢 CONSENSUS AUTHENTIC"}
+              </span>
+              <span
+                style={{
+                  fontSize: "11px",
+                  padding: "2px 8px",
+                  borderRadius: "12px",
+                  backgroundColor: "#1e1b4b",
+                  color: "#c7d2fe",
+                  fontWeight: 700,
+                }}
+              >
+                {(aiCouncilReport.agreement_rate * 100).toFixed(0)}% Agreement
+              </span>
+            </div>
+          </div>
+
+          <div style={{ fontSize: "11px", color: "#d4d4d8", lineHeight: "1.4" }}>
+            <strong>Consensus Findings: </strong>
+            {aiCouncilReport.consensus_summary}
+          </div>
+
+          {aiCouncilReport.detected_artifacts?.length > 0 && (
+            <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ fontSize: "10px", color: "#a1a1aa" }}>Artifacts:</span>
+              {aiCouncilReport.detected_artifacts.map((art, idx) => (
+                <span
+                  key={idx}
+                  style={{
+                    fontSize: "10px",
+                    padding: "1px 6px",
+                    borderRadius: "4px",
+                    backgroundColor: "#27272a",
+                    color: "#fca5a5",
+                    border: "1px solid #7f1d1d",
+                  }}
+                >
+                  ⚠ {art}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Timeline Integrity Heatmap Strip */}
       <div>
@@ -556,34 +637,139 @@ export const ExtractedFramesViewer: React.FC<ExtractedFramesViewerProps> = ({
                 </span>
               </div>
 
-              {/* Anomaly Cues */}
+              {/* Anomaly Cues & Multi-Agent AI Council Panel */}
               {selectedFrame.cues && (
                 <div
                   style={{
                     backgroundColor: "#18181b",
-                    padding: "8px",
-                    borderRadius: "6px",
+                    padding: "10px",
+                    borderRadius: "8px",
                     fontSize: "11px",
                     lineHeight: "1.4",
                     color: "#d4d4d8",
                     display: "flex",
                     flexDirection: "column",
-                    gap: "4px",
+                    gap: "8px",
                     border: "1px solid #27272a",
                   }}
                 >
-                  <strong style={{ color: "#f4f4f5" }}>Forensic Cues:</strong>
+                  <strong style={{ color: "#f4f4f5" }}>Forensic Pipeline Cues:</strong>
                   {selectedFrame.cues.temporal?.frame_diff !== undefined && (
                     <div>• Frame Diff: {selectedFrame.cues.temporal.frame_diff.toFixed(2)}</div>
                   )}
                   {selectedFrame.cues.temporal?.acceleration !== undefined && (
                     <div>• Optical Flow Accel: {selectedFrame.cues.temporal.acceleration.toFixed(2)}</div>
                   )}
-                  {selectedFrame.cues.gemini_ai?.explanation && (
-                    <div style={{ color: "#93c5fd" }}>
-                      • <strong>Gemini Vision:</strong> {selectedFrame.cues.gemini_ai.explanation}
-                    </div>
-                  )}
+
+                  {/* Multi-Agent AI Council Breakdown */}
+                  {(() => {
+                    const council = selectedFrame.cues.ai_council || aiCouncilReport;
+                    if (council && council.available) {
+                      return (
+                        <div
+                          style={{
+                            marginTop: "6px",
+                            backgroundColor: "#09090b",
+                            border: "1px solid #0284c7",
+                            borderRadius: "6px",
+                            padding: "8px",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "6px",
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                            }}
+                          >
+                            <span style={{ fontWeight: 700, color: "#38bdf8", fontSize: "11px" }}>
+                              🤖 AI Council ({council.active_agent_count} Agents)
+                            </span>
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                padding: "1px 6px",
+                                borderRadius: "8px",
+                                backgroundColor: council.is_manipulated ? "#450a0a" : "#052e16",
+                                color: council.is_manipulated ? "#fca5a5" : "#86efac",
+                                fontWeight: 800,
+                              }}
+                            >
+                              {council.is_manipulated
+                                ? `🔴 ${(council.consensus_score * 100).toFixed(0)}% MANIPULATED`
+                                : `🟢 CLEAN`}
+                            </span>
+                          </div>
+
+                          <div style={{ fontSize: "10px", color: "#a1a1aa" }}>
+                            Inter-Agent Agreement:{" "}
+                            <strong style={{ color: "#e4e4e7" }}>
+                              {(council.agreement_rate * 100).toFixed(0)}%
+                            </strong>
+                          </div>
+
+                          {/* Individual Agent Cards */}
+                          <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                            {council.agent_verdicts
+                              ?.filter((v: any) => v.available)
+                              .map((v: any) => (
+                                <div
+                                  key={v.agent_id}
+                                  style={{
+                                    backgroundColor: "#18181b",
+                                    border: "1px solid #27272a",
+                                    borderRadius: "4px",
+                                    padding: "6px 8px",
+                                    fontSize: "10px",
+                                    display: "flex",
+                                    flexDirection: "column",
+                                    gap: "2px",
+                                  }}
+                                >
+                                  <div
+                                    style={{
+                                      display: "flex",
+                                      justifyContent: "space-between",
+                                      alignItems: "center",
+                                    }}
+                                  >
+                                    <strong style={{ color: "#f4f4f5" }}>
+                                      {v.provider_name}{" "}
+                                      <span style={{ color: "#71717a", fontWeight: 400 }}>
+                                        ({v.model})
+                                      </span>
+                                    </strong>
+                                    <span
+                                      style={{
+                                        color: v.is_manipulated ? "#ef4444" : "#22c55e",
+                                        fontWeight: 700,
+                                      }}
+                                    >
+                                      {v.is_manipulated
+                                        ? `🔴 ${(v.manipulation_score * 100).toFixed(0)}%`
+                                        : `🟢 Authentic`}
+                                    </span>
+                                  </div>
+                                  <div style={{ color: "#a1a1aa", fontStyle: "italic" }}>
+                                    "{v.explanation}"
+                                  </div>
+                                </div>
+                              ))}
+                          </div>
+                        </div>
+                      );
+                    } else if (selectedFrame.cues.gemini_ai?.explanation) {
+                      return (
+                        <div style={{ color: "#93c5fd" }}>
+                          • <strong>Gemini Vision:</strong> {selectedFrame.cues.gemini_ai.explanation}
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
                 </div>
               )}
 
